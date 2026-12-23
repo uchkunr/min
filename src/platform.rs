@@ -184,9 +184,15 @@ pub fn configure_webview(
         COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_IS_INVALID,
         COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_REVOKED,
         COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED,
+        COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_RESET,
         COREWEBVIEW2_WEB_ERROR_STATUS_DISCONNECTED,
+        COREWEBVIEW2_WEB_ERROR_STATUS_ERROR_HTTP_INVALID_SERVER_RESPONSE,
         COREWEBVIEW2_WEB_ERROR_STATUS_HOST_NAME_NOT_RESOLVED,
-        COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED, COREWEBVIEW2_WEB_ERROR_STATUS_TIMEOUT,
+        COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED,
+        COREWEBVIEW2_WEB_ERROR_STATUS_REDIRECT_FAILED,
+        COREWEBVIEW2_WEB_ERROR_STATUS_SERVER_UNREACHABLE,
+        COREWEBVIEW2_WEB_ERROR_STATUS_TIMEOUT,
+        COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN,
         COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
     };
     use webview2_com::{
@@ -240,8 +246,11 @@ pub fn configure_webview(
                         if args.WebErrorStatus(&mut status).is_err() {
                             return Ok(());
                         }
+                        // UNKNOWN is returned for HTTP error responses (404, 500, etc.) that
+                        // already have a valid response body from the server — keep them intact.
                         if status == COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED
                             || status == COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED
+                            || status == COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN
                         {
                             return Ok(());
                         }
@@ -250,14 +259,27 @@ pub fn configure_webview(
                             s if s == COREWEBVIEW2_WEB_ERROR_STATUS_HOST_NAME_NOT_RESOLVED => {
                                 "Host could not be resolved"
                             }
-                            s if s == COREWEBVIEW2_WEB_ERROR_STATUS_CANNOT_CONNECT => {
+                            s if s == COREWEBVIEW2_WEB_ERROR_STATUS_CANNOT_CONNECT
+                                || s == COREWEBVIEW2_WEB_ERROR_STATUS_SERVER_UNREACHABLE =>
+                            {
                                 "Could not connect to server"
+                            }
+                            s if s == COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_RESET => {
+                                "Connection was reset"
                             }
                             s if s == COREWEBVIEW2_WEB_ERROR_STATUS_DISCONNECTED => {
                                 "No internet connection"
                             }
                             s if s == COREWEBVIEW2_WEB_ERROR_STATUS_TIMEOUT => {
                                 "Connection timed out"
+                            }
+                            s if s == COREWEBVIEW2_WEB_ERROR_STATUS_REDIRECT_FAILED => {
+                                "Too many redirects"
+                            }
+                            s if s
+                                == COREWEBVIEW2_WEB_ERROR_STATUS_ERROR_HTTP_INVALID_SERVER_RESPONSE =>
+                            {
+                                "Invalid server response"
                             }
                             s if s
                                 == COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_COMMON_NAME_IS_INCORRECT

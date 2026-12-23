@@ -2,6 +2,7 @@
 
 mod adblock;
 mod history;
+mod json_viewer;
 mod keybindings;
 mod navigation;
 mod platform;
@@ -212,6 +213,7 @@ impl BrowserState {
             .with_bounds(bounds)
             .with_background_color((11, 11, 13, 255))
             .with_initialization_script(ui::TOP_DRAG_SCRIPT)
+            .with_initialization_script(json_viewer::JSON_VIEWER_SCRIPT)
             .with_html(ui::start_page_html())
             .with_new_window_req_handler(|_url, _features| {
                 // Allow OAuth/SSO popups in the shared profile with window.opener intact.

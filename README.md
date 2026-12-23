@@ -86,6 +86,8 @@ adblock.txt    # cached AdGuard DNS filter list (Windows, refreshed every 24h)
 src/
   main.rs         # window, tab manager, spare tab pool, event loop
   adblock.rs      # AdGuard DNS filter loader and domain matcher
+  json_viewer.rs  # dark zero-button JSON viewer
+  progress.rs     # native 2px top loading progress line
   keybindings.rs  # shortcut table
   navigation.rs   # URL detection and Google Search fallback
   history.rs      # persistent recent items

@@ -212,7 +212,13 @@ fn escape_html(s: &str) -> String {
 pub fn error_page_html(url: &str, reason: &str) -> String {
     let host = url::Url::parse(url)
         .ok()
-        .and_then(|u| u.host_str().map(str::to_string))
+        .and_then(|u| {
+            let h = u.host_str()?;
+            Some(match u.port() {
+                Some(port) => format!("{h}:{port}"),
+                None => h.to_string(),
+            })
+        })
         .unwrap_or_else(|| url.to_string());
     let title = if host.is_empty() {
         "Could not reach this page".to_string()
