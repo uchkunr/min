@@ -2,7 +2,7 @@
 
 A keyboard-driven browser written in Rust with no toolbar, no buttons, and no visible tab strip.
 
-![min start screen](assets/screenshot.png)
+![min demo](assets/demo.gif)
 
 `min` wraps the system WebView (`wry` + `tao`, using WebView2 on Windows) in a frameless GPU-composited window. Every site gets the full viewport. Navigation, search, and hidden tab switching happen through keybindings and a single compact command palette.
 
