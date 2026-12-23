@@ -11,6 +11,7 @@ pub enum AppEvent {
     Action(KeyAction),
     Navigate { tab_id: u64, raw: String },
     NavigateActive { raw: String },
+    OpenUrlInNewTab { url: String },
     SwitchTab(usize),
     CloseCommandBar,
     HideOverlay(u64),

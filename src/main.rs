@@ -135,17 +135,20 @@ impl BrowserState {
     }
 
     fn palette_payload(&self) -> Value {
+        let has_site_tab = self.tabs.iter().any(|t| !t.is_start_page);
         let tabs: Vec<Value> = self
             .tabs
             .iter()
             .enumerate()
+            .filter(|(_, t)| !has_site_tab || !t.is_start_page)
             .map(|(i, t)| {
                 let label = if t.is_start_page || t.current_url.is_empty() {
-                    format!("New tab {}", i + 1)
+                    "Home".to_string()
                 } else {
                     history::compact_label(&t.current_url)
                 };
                 json!({
+                    "index": i,
                     "label": label,
                     "url": t.current_url,
                 })
@@ -198,7 +201,12 @@ impl BrowserState {
         });
     }
 
-    fn build_tab_webview(&mut self, visible: bool, focused: bool) -> wry::Result<Tab> {
+    fn build_tab_webview(
+        &mut self,
+        visible: bool,
+        focused: bool,
+        initial_url: Option<&str>,
+    ) -> wry::Result<Tab> {
         let tab_id = self.next_tab_id;
         self.next_tab_id += 1;
 
@@ -206,6 +214,8 @@ impl BrowserState {
         let nav_proxy = self.proxy.clone();
         let ipc_proxy = self.proxy.clone();
 
+        let popup_proxy = self.proxy.clone();
+        let popup_blocker = self.adblocker.clone();
         let mut builder = WebViewBuilder::new_with_web_context(&mut self.web_context)
             .with_devtools(false)
             .with_visible(visible)
@@ -214,10 +224,20 @@ impl BrowserState {
             .with_background_color((11, 11, 13, 255))
             .with_initialization_script(ui::TOP_DRAG_SCRIPT)
             .with_initialization_script(json_viewer::JSON_VIEWER_SCRIPT)
-            .with_html(ui::start_page_html())
-            .with_new_window_req_handler(|_url, _features| {
-                // Allow OAuth/SSO popups in the shared profile with window.opener intact.
-                NewWindowResponse::Allow
+            .with_new_window_req_handler(move |url, features| {
+                // Drop ad/tracker popups outright without opening any window or tab.
+                if popup_blocker.is_blocked(&url) {
+                    return NewWindowResponse::Deny;
+                }
+                // Keep real OAuth/SSO popups in a native child window so window.opener works.
+                if is_auth_popup(&url, features.size.is_some()) {
+                    return NewWindowResponse::Allow;
+                }
+                // Open Ctrl+Click, middle-click, and target="_blank" links as tabs inside min.
+                if url.starts_with("http://") || url.starts_with("https://") {
+                    let _ = popup_proxy.send_event(AppEvent::OpenUrlInNewTab { url });
+                }
+                NewWindowResponse::Deny
             })
             .with_navigation_handler(move |url| {
                 let _ = nav_proxy.send_event(AppEvent::UrlChanged { tab_id, url });
@@ -292,6 +312,13 @@ impl BrowserState {
             builder = builder.with_initialization_script(ui::KEYBINDING_FALLBACK_SCRIPT);
         }
 
+        let is_start_page = initial_url.is_none();
+        if let Some(url) = initial_url {
+            builder = builder.with_url(url);
+        } else {
+            builder = builder.with_html(ui::start_page_html());
+        }
+
         let webview = builder.build_as_child(&self.window)?;
         platform::configure_webview(
             &webview,
@@ -304,10 +331,10 @@ impl BrowserState {
         Ok(Tab {
             id: tab_id,
             webview,
-            current_url: String::new(),
-            is_start_page: true,
+            current_url: initial_url.unwrap_or("").to_string(),
+            is_start_page,
             is_error_page: false,
-            is_loading: false,
+            is_loading: initial_url.is_some(),
             is_blurred: false,
             theme_color: START_PAGE_COLOR,
         })
@@ -317,7 +344,7 @@ impl BrowserState {
         if self.spare_tab.is_some() {
             return;
         }
-        if let Ok(tab) = self.build_tab_webview(false, false) {
+        if let Ok(tab) = self.build_tab_webview(false, false, None) {
             self.spare_tab = Some(tab);
         }
     }
@@ -338,7 +365,7 @@ impl BrowserState {
         let (tab, was_prewarmed) = if let Some(spare) = self.spare_tab.take() {
             (spare, true)
         } else {
-            (self.build_tab_webview(true, true)?, false)
+            (self.build_tab_webview(true, true, None)?, false)
         };
 
         let old_idx = if self.tabs.is_empty() {
@@ -396,17 +423,45 @@ impl BrowserState {
     }
 
     fn next_tab(&mut self) {
-        if self.tabs.len() > 1 {
-            let next = (self.active_idx + 1) % self.tabs.len();
-            self.switch_to(next);
-        }
+        self.cycle_site_tab(true);
     }
 
     fn prev_tab(&mut self) {
-        if self.tabs.len() > 1 {
-            let prev = (self.active_idx + self.tabs.len() - 1) % self.tabs.len();
-            self.switch_to(prev);
+        self.cycle_site_tab(false);
+    }
+
+    /// Cycles strictly through loaded website tabs so empty home/search screens
+    /// never interrupt Ctrl+Tab switching.
+    fn cycle_site_tab(&mut self, forward: bool) {
+        let site_indices: Vec<usize> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| !t.is_start_page)
+            .map(|(i, _)| i)
+            .collect();
+
+        if site_indices.is_empty() {
+            return;
         }
+
+        let target = if let Some(pos) = site_indices.iter().position(|&i| i == self.active_idx) {
+            if site_indices.len() == 1 {
+                return;
+            }
+            let next_pos = if forward {
+                (pos + 1) % site_indices.len()
+            } else {
+                (pos + site_indices.len() - 1) % site_indices.len()
+            };
+            site_indices[next_pos]
+        } else if forward {
+            site_indices[0]
+        } else {
+            site_indices[site_indices.len() - 1]
+        };
+
+        self.switch_to(target);
     }
 
     fn close_tab_or_window(&mut self, control_flow: &mut ControlFlow) {
@@ -431,6 +486,36 @@ impl BrowserState {
         self.focus_active();
     }
 
+    fn open_url_in_new_tab(&mut self, url: String) {
+        if !(url.starts_with("http://") || url.starts_with("https://")) {
+            return;
+        }
+        self.force_hide_overlay();
+
+        // Build directly with initial URL so the home search screen never flashes.
+        let Ok(tab) = self.build_tab_webview(true, true, Some(&url)) else {
+            return;
+        };
+
+        let old_idx = if self.tabs.is_empty() {
+            None
+        } else {
+            Some(self.active_idx)
+        };
+
+        self.tabs.push(tab);
+        self.active_idx = self.tabs.len() - 1;
+
+        if let Some(prev) = old_idx {
+            let _ = self.tabs[prev].webview.set_visible(false);
+        }
+
+        self.sync_active_border();
+        self.progress.start(&self.window, &self.proxy);
+        self.push_start_page_data();
+        self.focus_active();
+    }
+
     fn navigate_tab(&mut self, tab_id: u64, raw: &str) {
         let Some(url) = navigation::resolve_input(raw) else {
             return;
@@ -443,6 +528,12 @@ impl BrowserState {
         self.history.record(&url, label);
 
         if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+            // Immediately clear the home search box while waiting on DNS/redirects.
+            if tab.is_start_page {
+                let _ = tab.webview.evaluate_script(
+                    "document.body && (document.body.style.opacity = '0');",
+                );
+            }
             tab.is_start_page = false;
             tab.is_error_page = false;
             tab.is_loading = true;
@@ -688,7 +779,18 @@ impl BrowserState {
             }
             KeyAction::NextTab => self.next_tab(),
             KeyAction::PrevTab => self.prev_tab(),
-            KeyAction::SwitchTab(idx) => self.switch_to(idx),
+            KeyAction::SwitchTab(idx) => {
+                let site_indices: Vec<usize> = self
+                    .tabs
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, t)| !t.is_start_page)
+                    .map(|(i, _)| i)
+                    .collect();
+                if let Some(&target) = site_indices.get(idx) {
+                    self.switch_to(target);
+                }
+            }
             KeyAction::OpenCommandBar => {
                 if self.overlay_open {
                     self.close_command_bar();
@@ -808,6 +910,35 @@ fn parse_key_action(msg: &Value) -> Option<KeyAction> {
     keybindings::resolve(keybindings::Modifiers { ctrl, shift, alt }, vk)
 }
 
+fn is_auth_popup(url: &str, has_explicit_size: bool) -> bool {
+    let lower = url.to_ascii_lowercase();
+    if has_explicit_size && (lower.is_empty() || lower == "about:blank") {
+        return true;
+    }
+
+    let auth_host_or_path = [
+        "accounts.google.com",
+        "oauth2.googleapis.com",
+        "login.microsoftonline.com",
+        "login.live.com",
+        "appleid.apple.com",
+        "github.com/login/oauth",
+        "gitlab.com/oauth",
+        "auth0.com",
+        "clerk.com",
+        "clerk.dev",
+        "/oauth",
+        "/oauth2",
+        "/authorize",
+        "/sso/",
+    ];
+
+    let matches_auth = auth_host_or_path.iter().any(|p| lower.contains(p));
+    // Require either an explicit popup window size for generic blank/auth popups,
+    // or a known OAuth/SSO URL.
+    matches_auth || (has_explicit_size && lower.contains("login"))
+}
+
 fn app_data_directory() -> PathBuf {
     dirs::data_local_dir()
         .unwrap_or_else(|| PathBuf::from("."))
@@ -873,6 +1004,7 @@ fn main() -> wry::Result<()> {
                 AppEvent::Action(action) => state.handle_action(action, control_flow),
                 AppEvent::Navigate { tab_id, raw } => state.navigate_tab(tab_id, &raw),
                 AppEvent::NavigateActive { raw } => state.navigate_active(&raw),
+                AppEvent::OpenUrlInNewTab { url } => state.open_url_in_new_tab(url),
                 AppEvent::SwitchTab(idx) => state.switch_to(idx),
                 AppEvent::RequestData => state.push_start_page_data(),
                 AppEvent::WarmSpareTab => state.warm_spare_tab(),

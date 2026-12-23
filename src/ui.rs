@@ -689,7 +689,7 @@ const PALETTE_TEMPLATE: &str = r#"<!doctype html>
     visibleItems = [];
 
     const matchingTabs = (state.tabs || [])
-      .map((t, idx) => ({ ...t, idx }))
+      .map((t, idx) => ({ ...t, idx: typeof t.index === 'number' ? t.index : idx }))
       .filter((t) => {
         if (!q) return true;
         return (t.label || '').toLowerCase().includes(q) || (t.url || '').toLowerCase().includes(q);
