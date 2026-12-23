@@ -12,9 +12,10 @@ A keyboard-driven browser in Rust. No toolbar, no buttons, no tab strip.
 - Tabs stay hidden inside one window. A spare tab stays warmed in the background so `Ctrl+N` appears right away, and at most one empty home tab stays open at a time.
 - Google is the default search engine, with live autocomplete via `WinHTTP` on Windows and `curl` on macOS and Linux.
 - Cookies, `localStorage`, `IndexedDB`, and sessions persist across restarts in one shared profile. OAuth popups open with the same session.
+- Built-in ad blocking on Windows filters subresource requests against the AdGuard DNS filter (cached locally and refreshed daily via `WinHTTP`, with a small built-in fallback list). Top-level navigations, localhost, and common auth/CAPTCHA domains are never blocked.
 - `Ctrl+L` / `Ctrl+K` opens a blurred command palette with open tabs, recent searches, and Google suggestions.
 - Drag the window from the top 24px of any page (or empty space on the home screen). Double-click there to maximize or restore.
-- The UI embeds the variable `Outfit` font for offline rendering. The stripped Windows release binary is about 1.27 MB.
+- The UI embeds the variable `Outfit` font for offline rendering. The stripped Windows release binary is about 1.30 MB.
 - On Windows, it also enables WebView2 DirectComposition (D3D11) GPU flags, matches the DWM window border and dark/light tone to each site's theme color, and intercepts keys through `AcceleratorKeyPressed`.
 
 ## Keybindings
@@ -76,6 +77,7 @@ Inside that folder:
 ```text
 profile/       # shared WebView user data (cookies, auth sessions)
 recent.json    # recent URLs and searches
+adblock.txt    # cached AdGuard DNS filter list (Windows, refreshed every 24h)
 ```
 
 ## Layout
@@ -83,6 +85,7 @@ recent.json    # recent URLs and searches
 ```text
 src/
   main.rs         # window, tab manager, spare tab pool, event loop
+  adblock.rs      # AdGuard DNS filter loader and domain matcher
   keybindings.rs  # shortcut table
   navigation.rs   # URL detection and Google Search fallback
   history.rs      # persistent recent items

@@ -1,3 +1,4 @@
+use crate::adblock::AdBlocker;
 #[cfg(windows)]
 use crate::keybindings::{self, Modifiers};
 use crate::keybindings::KeyAction;
@@ -25,6 +26,11 @@ pub enum AppEvent {
     DragWindow,
     ToggleMaximize,
     UrlChanged { tab_id: u64, url: String },
+    NavigationFailed {
+        tab_id: u64,
+        url: String,
+        reason: String,
+    },
     ThemeColorChanged { tab_id: u64, rgb: (u8, u8, u8) },
 }
 
@@ -156,16 +162,35 @@ pub fn raise_hwnd_to_top(hwnd_raw: isize) {
 #[cfg(not(windows))]
 pub fn raise_hwnd_to_top(_hwnd_raw: isize) {}
 
-/// Configures WebView2 settings and installs a native AcceleratorKeyPressed
-/// hook so keybindings work even inside cross-origin iframes and OAuth pages.
+/// Configures WebView2 settings, installs a native AcceleratorKeyPressed hook,
+/// disables Edge's built-in error page, and enables safe AdGuard DNS ad blocking.
 #[cfg(windows)]
-pub fn configure_webview(webview: &WebView, proxy: EventLoopProxy<AppEvent>, is_overlay: bool) {
-    use webview2_com::AcceleratorKeyPressedEventHandler;
+pub fn configure_webview(
+    webview: &WebView,
+    proxy: EventLoopProxy<AppEvent>,
+    is_overlay: bool,
+    tab_id: Option<u64>,
+    adblocker: Option<AdBlocker>,
+) {
     use webview2_com::Microsoft::Web::WebView2::Win32::{
-        ICoreWebView2Settings3, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
+        ICoreWebView2Settings3, ICoreWebView2_2, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
         COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN,
+        COREWEBVIEW2_WEB_ERROR_STATUS_CANNOT_CONNECT,
+        COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_COMMON_NAME_IS_INCORRECT,
+        COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_EXPIRED,
+        COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_IS_INVALID,
+        COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_REVOKED,
+        COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED,
+        COREWEBVIEW2_WEB_ERROR_STATUS_DISCONNECTED,
+        COREWEBVIEW2_WEB_ERROR_STATUS_HOST_NAME_NOT_RESOLVED,
+        COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED, COREWEBVIEW2_WEB_ERROR_STATUS_TIMEOUT,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
     };
-    use windows::core::Interface;
+    use webview2_com::{
+        take_pwstr, AcceleratorKeyPressedEventHandler, NavigationCompletedEventHandler,
+        WebResourceRequestedEventHandler,
+    };
+    use windows::core::{BOOL, HSTRING, Interface, PWSTR};
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT,
     };
@@ -178,10 +203,126 @@ pub fn configure_webview(webview: &WebView, proxy: EventLoopProxy<AppEvent>, is_
                 let _ = settings.SetAreDevToolsEnabled(false);
                 let _ = settings.SetIsStatusBarEnabled(false);
                 let _ = settings.SetIsZoomControlEnabled(false);
+                let _ = settings.SetIsBuiltInErrorPageEnabled(false);
                 // Keep context menu enabled on normal pages for copy/paste in auth forms.
                 let _ = settings.SetAreDefaultContextMenusEnabled(!is_overlay);
                 if let Ok(settings3) = settings.cast::<ICoreWebView2Settings3>() {
                     let _ = settings3.SetAreBrowserAcceleratorKeysEnabled(false);
+                }
+            }
+
+            if let Some(tid) = tab_id {
+                let nav_proxy = proxy.clone();
+                let mut nav_token: i64 = 0;
+                let nav_handler =
+                    NavigationCompletedEventHandler::create(Box::new(move |sender, args| {
+                        let Some(args) = args else {
+                            return Ok(());
+                        };
+                        let mut ok = BOOL(1);
+                        if args.IsSuccess(&mut ok).is_err() || ok.as_bool() {
+                            return Ok(());
+                        }
+                        let mut status = Default::default();
+                        if args.WebErrorStatus(&mut status).is_err() {
+                            return Ok(());
+                        }
+                        if status == COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED
+                            || status == COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED
+                        {
+                            return Ok(());
+                        }
+
+                        let reason = match status {
+                            s if s == COREWEBVIEW2_WEB_ERROR_STATUS_HOST_NAME_NOT_RESOLVED => {
+                                "Host could not be resolved"
+                            }
+                            s if s == COREWEBVIEW2_WEB_ERROR_STATUS_CANNOT_CONNECT => {
+                                "Could not connect to server"
+                            }
+                            s if s == COREWEBVIEW2_WEB_ERROR_STATUS_DISCONNECTED => {
+                                "No internet connection"
+                            }
+                            s if s == COREWEBVIEW2_WEB_ERROR_STATUS_TIMEOUT => {
+                                "Connection timed out"
+                            }
+                            s if s
+                                == COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_COMMON_NAME_IS_INCORRECT
+                                || s == COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_EXPIRED
+                                || s == COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_IS_INVALID
+                                || s == COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_REVOKED =>
+                            {
+                                "Certificate verification failed"
+                            }
+                            _ => "Page failed to load",
+                        };
+
+                        let mut url = String::new();
+                        if let Some(wv) = sender {
+                            let mut uri_ptr = PWSTR::null();
+                            if wv.Source(&mut uri_ptr).is_ok() && !uri_ptr.is_null() {
+                                url = take_pwstr(uri_ptr);
+                            }
+                        }
+
+                        let _ = nav_proxy.send_event(AppEvent::NavigationFailed {
+                            tab_id: tid,
+                            url,
+                            reason: reason.to_string(),
+                        });
+                        Ok(())
+                    }));
+                let _ = core.add_NavigationCompleted(&nav_handler, &mut nav_token);
+            }
+
+            if !is_overlay {
+                if let Some(blocker) = adblocker {
+                    if let Ok(env) = core
+                        .cast::<ICoreWebView2_2>()
+                        .and_then(|c2| c2.Environment())
+                    {
+                        let _ = core.AddWebResourceRequestedFilter(
+                            &HSTRING::from("*"),
+                            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+                        );
+                        let mut wr_token: i64 = 0;
+                        let wr_handler =
+                            WebResourceRequestedEventHandler::create(Box::new(move |_s, args| {
+                                let Some(args) = args else {
+                                    return Ok(());
+                                };
+
+                                // Never block top-level document navigations or OAuth redirects.
+                                let mut ctx = Default::default();
+                                if args.ResourceContext(&mut ctx).is_ok()
+                                    && ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT
+                                {
+                                    return Ok(());
+                                }
+
+                                let Ok(req) = args.Request() else {
+                                    return Ok(());
+                                };
+                                let mut uri_ptr = PWSTR::null();
+                                if req.Uri(&mut uri_ptr).is_err() || uri_ptr.is_null() {
+                                    return Ok(());
+                                }
+                                let uri = take_pwstr(uri_ptr);
+
+                                if blocker.is_blocked(&uri) {
+                                    if let Ok(resp) = env.CreateWebResourceResponse(
+                                        None,
+                                        403,
+                                        &HSTRING::from("Blocked"),
+                                        &HSTRING::from(""),
+                                    ) {
+                                        let _ = args.SetResponse(&resp);
+                                    }
+                                }
+                                Ok(())
+                            }));
+                        let _ = core.add_WebResourceRequested(&wr_handler, &mut wr_token);
+                    }
                 }
             }
         }
@@ -227,7 +368,14 @@ pub fn configure_webview(webview: &WebView, proxy: EventLoopProxy<AppEvent>, is_
 }
 
 #[cfg(not(windows))]
-pub fn configure_webview(_webview: &WebView, _proxy: EventLoopProxy<AppEvent>, _is_overlay: bool) {}
+pub fn configure_webview(
+    _webview: &WebView,
+    _proxy: EventLoopProxy<AppEvent>,
+    _is_overlay: bool,
+    _tab_id: Option<u64>,
+    _adblocker: Option<AdBlocker>,
+) {
+}
 
 #[cfg(windows)]
 pub use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment;

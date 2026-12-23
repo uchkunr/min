@@ -201,6 +201,105 @@ pub fn command_bar_html() -> &'static str {
     HTML.get_or_init(|| build_palette_html(true))
 }
 
+fn escape_html(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
+pub fn error_page_html(url: &str, reason: &str) -> String {
+    let host = url::Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_string))
+        .unwrap_or_else(|| url.to_string());
+    let title = if host.is_empty() {
+        "Could not reach this page".to_string()
+    } else {
+        format!("Could not reach {}", escape_html(&host))
+    };
+
+    ERROR_PAGE_TEMPLATE
+        .replace("__OUTFIT_B64__", OUTFIT_WOFF2_B64)
+        .replace("__TITLE__", &title)
+        .replace("__REASON__", &escape_html(reason))
+}
+
+const ERROR_PAGE_TEMPLATE: &str = r#"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>min</title>
+<style>
+  @font-face {
+    font-family: "Outfit";
+    font-style: normal;
+    font-weight: 300 600;
+    font-display: swap;
+    src: url("data:font/woff2;base64,__OUTFIT_B64__") format("woff2");
+  }
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    color-scheme: dark;
+    background: #0b0b0d;
+    color: #f4f4f5;
+    font-family: "Outfit", "Segoe UI Variable Display", system-ui, -apple-system, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    user-select: none;
+  }
+  body {
+    display: grid;
+    place-items: center;
+    padding: 24px;
+  }
+  .wrap {
+    width: min(440px, 100%);
+    transform: translateY(-4vh);
+  }
+  h1 {
+    font-size: 20px;
+    font-weight: 500;
+    letter-spacing: -0.02em;
+    color: #f4f4f5;
+    margin-bottom: 8px;
+    word-break: break-word;
+  }
+  p {
+    font-size: 14px;
+    font-weight: 400;
+    color: #71717a;
+    margin-bottom: 18px;
+  }
+  .hint {
+    font-size: 12px;
+    color: #52525b;
+    letter-spacing: 0.01em;
+  }
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>__TITLE__</h1>
+    <p>__REASON__</p>
+    <div class="hint">Ctrl+R to retry · Ctrl+L to edit</div>
+  </div>
+<script>
+  document.addEventListener('mousedown', (e) => {
+    if (e.button === 0 && window.ipc) {
+      e.preventDefault();
+      window.ipc.postMessage(JSON.stringify({ type: 'drag_window' }));
+    }
+  });
+</script>
+</body>
+</html>
+"#;
+
 fn build_palette_html(is_overlay: bool) -> String {
     let body_class = if is_overlay { "overlay" } else { "start" };
     PALETTE_TEMPLATE

@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod adblock;
 mod history;
 mod keybindings;
 mod navigation;
@@ -8,6 +9,8 @@ mod suggest;
 mod ui;
 
 use std::path::PathBuf;
+
+use adblock::AdBlocker;
 
 use history::HistoryStore;
 use keybindings::KeyAction;
@@ -33,6 +36,7 @@ struct Tab {
     webview: WebView,
     current_url: String,
     is_start_page: bool,
+    is_error_page: bool,
     is_blurred: bool,
     theme_color: (u8, u8, u8),
 }
@@ -41,6 +45,7 @@ struct BrowserState {
     window: Window,
     proxy: EventLoopProxy<AppEvent>,
     web_context: WebContext,
+    adblocker: AdBlocker,
     #[cfg(windows)]
     shared_env: Option<platform::ICoreWebView2Environment>,
     history: HistoryStore,
@@ -62,6 +67,7 @@ impl BrowserState {
         let _ = std::fs::create_dir_all(&profile_dir);
 
         let history = HistoryStore::load(data_dir.join("recent.json"));
+        let adblocker = AdBlocker::new(data_dir.join("adblock.txt"));
         let mut web_context = WebContext::new(Some(profile_dir));
 
         let before = platform::snapshot_direct_child_hwnds(&window);
@@ -82,6 +88,7 @@ impl BrowserState {
             window,
             proxy,
             web_context,
+            adblocker,
             #[cfg(windows)]
             shared_env,
             history,
@@ -278,13 +285,20 @@ impl BrowserState {
         }
 
         let webview = builder.build_as_child(&self.window)?;
-        platform::configure_webview(&webview, self.proxy.clone(), false);
+        platform::configure_webview(
+            &webview,
+            self.proxy.clone(),
+            false,
+            Some(tab_id),
+            Some(self.adblocker.clone()),
+        );
 
         Ok(Tab {
             id: tab_id,
             webview,
             current_url: String::new(),
             is_start_page: true,
+            is_error_page: false,
             is_blurred: false,
             theme_color: START_PAGE_COLOR,
         })
@@ -419,6 +433,7 @@ impl BrowserState {
 
         if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
             tab.is_start_page = false;
+            tab.is_error_page = false;
             tab.is_blurred = false;
             tab.current_url = url.clone();
             let _ = tab.webview.load_url(&url);
@@ -558,9 +573,35 @@ impl BrowserState {
         if url.starts_with("http://") || url.starts_with("https://") {
             if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
                 tab.is_start_page = false;
+                tab.is_error_page = false;
                 tab.is_blurred = false;
                 tab.current_url = url;
             }
+        }
+    }
+
+    fn on_navigation_failed(&mut self, tab_id: u64, url: String, reason: String) {
+        let Some(idx) = self.tabs.iter().position(|t| t.id == tab_id) else {
+            return;
+        };
+        let target_url = if url.starts_with("http://") || url.starts_with("https://") {
+            url
+        } else {
+            self.tabs[idx].current_url.clone()
+        };
+        let tab = &mut self.tabs[idx];
+        tab.is_start_page = false;
+        tab.is_error_page = true;
+        tab.is_blurred = false;
+        tab.theme_color = START_PAGE_COLOR;
+        if !target_url.is_empty() {
+            tab.current_url = target_url.clone();
+        }
+        let html = ui::error_page_html(&target_url, &reason);
+        let _ = tab.webview.set_background_color((11, 11, 13, 255));
+        let _ = tab.webview.load_html(&html);
+        if idx == self.active_idx && !self.overlay_open {
+            platform::set_window_border_color(&self.window, START_PAGE_COLOR);
         }
     }
 
@@ -595,8 +636,12 @@ impl BrowserState {
                 }
             }
             KeyAction::Reload => {
-                if let Some(tab) = self.tabs.get(self.active_idx) {
-                    if !tab.is_start_page {
+                if let Some(tab) = self.tabs.get_mut(self.active_idx) {
+                    if tab.is_error_page && !tab.current_url.is_empty() {
+                        tab.is_error_page = false;
+                        let url = tab.current_url.clone();
+                        let _ = tab.webview.load_url(&url);
+                    } else if !tab.is_start_page {
                         let _ = tab.webview.reload();
                     }
                 }
@@ -685,7 +730,7 @@ fn build_overlay(
 
     let webview = builder.build_as_child(window)?;
 
-    platform::configure_webview(&webview, proxy, true);
+    platform::configure_webview(&webview, proxy, true, None, None);
     Ok(webview)
 }
 
@@ -772,6 +817,11 @@ fn main() -> wry::Result<()> {
                         .set_maximized(!state.window.is_maximized());
                 }
                 AppEvent::UrlChanged { tab_id, url } => state.on_url_changed(tab_id, url),
+                AppEvent::NavigationFailed {
+                    tab_id,
+                    url,
+                    reason,
+                } => state.on_navigation_failed(tab_id, url, reason),
                 AppEvent::ThemeColorChanged { tab_id, rgb } => {
                     state.on_theme_color_changed(tab_id, rgb);
                 }
