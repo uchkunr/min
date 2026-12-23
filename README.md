@@ -1,85 +1,98 @@
 # min
 
-A keyboard-driven browser written in Rust with no toolbar, no buttons, and no visible tab strip.
+A keyboard-driven browser in Rust. No toolbar, no buttons, no tab strip.
 
 ![min demo](assets/demo.gif)
 
-`min` wraps the system WebView (`wry` + `tao`, using WebView2 on Windows) in a frameless GPU-composited window. Every site gets the full viewport. Navigation, search, and hidden tab switching happen through keybindings and a single compact command palette.
+`min` wraps the system WebView (`wry` + `tao`) in a frameless window so sites get the whole viewport. You open pages, switch hidden tabs, and search Google from shortcuts and one compact command palette.
 
-## What it does
+## What you get
 
-- Zero chrome: no buttons, address bar, tab bar, status bar, or DevTools
-- Full GPU compositing through WebView2 DirectComposition (D3D11)
-- Hidden tabs inside a single window, with a pre-warmed spare tab so `Ctrl+N` opens instantly (at most one empty home tab stays open at a time)
-- Google as the default search engine with live autocomplete fetched via WinHTTP
-- Persistent auth profile (cookies, localStorage, IndexedDB, sessions) and native OAuth popup support sharing the same session
-- Smooth blurred command palette overlay (`Ctrl+L` / `Ctrl+K`) with open tabs, recent searches, and Google suggestions
-- Frameless window dragging from the top 24px of any page (or empty space on the home screen), double-click to maximize/restore
-- Dynamic Windows 11 DWM border and dark/light tone matched to each site's theme color
-- Embedded variable `Outfit` font for offline UI rendering
-- Release binary size is ~1.27 MB
+- Every site renders edge to edge with no browser chrome or DevTools.
+- Tabs stay hidden inside one window. A spare tab stays warmed in the background so `Ctrl+N` appears right away, and at most one empty home tab stays open at a time.
+- Google is the default search engine, with live autocomplete via `WinHTTP` on Windows and `curl` on macOS and Linux.
+- Cookies, `localStorage`, `IndexedDB`, and sessions persist across restarts in one shared profile. OAuth popups open with the same session.
+- `Ctrl+L` / `Ctrl+K` opens a blurred command palette with open tabs, recent searches, and Google suggestions.
+- Drag the window from the top 24px of any page (or empty space on the home screen). Double-click there to maximize or restore.
+- The UI embeds the variable `Outfit` font for offline rendering. The stripped Windows release binary is about 1.27 MB.
+- On Windows, it also enables WebView2 DirectComposition (D3D11) GPU flags, matches the DWM window border and dark/light tone to each site's theme color, and intercepts keys through `AcceleratorKeyPressed`.
 
 ## Keybindings
+
+On macOS, `Cmd` works in place of `Ctrl`.
 
 | Shortcut | Action |
 | --- | --- |
 | `Ctrl+N` / `Ctrl+T` | Open a new hidden tab (or jump to the existing empty home tab) |
-| `Ctrl+W` | Close the current tab (exits when closing the last tab) |
-| `Ctrl+Shift+W` | Close the window immediately |
+| `Ctrl+W` | Close the current tab (exits on the last tab) |
+| `Ctrl+Shift+W` | Close the window |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous tab |
-| `Ctrl+1` – `Ctrl+9` | Switch directly to tab by index |
+| `Ctrl+1..9` | Jump to a tab by index |
 | `Ctrl+L` / `Ctrl+K` | Toggle the command palette |
+| `Up` / `Down` / `Enter` | Move through and select palette items |
 | `Ctrl+R` / `F5` | Reload |
 | `Alt+Left` / `Alt+Right` | Back / forward |
 | `F11` | Toggle fullscreen |
 | `Esc` | Close the command palette |
 
-### Adding keybindings
+Windows intercepts shortcuts through WebView2's `AcceleratorKeyPressed` hook, so they work inside cross-origin iframes too. macOS and Linux forward shortcuts from a capture-phase `keydown` listener to the same Rust resolver.
 
-All shortcuts live in [`src/keybindings.rs`](src/keybindings.rs):
+### Adding a shortcut
 
-1. Add a variant to `KeyAction` (if adding a new action).
+Everything lives in [`src/keybindings.rs`](src/keybindings.rs):
+
+1. Add a variant to `KeyAction` if you need a new action.
 2. Add an entry to `BINDINGS`.
 3. Handle the variant in `BrowserState::handle_action` inside [`src/main.rs`](src/main.rs).
 
-Shortcuts are intercepted via WebView2's `AcceleratorKeyPressed` hook, so they work even when a page or cross-origin iframe has focus.
+## Install & build
 
-## Build
+Prebuilt binaries for Windows (`x86_64`), macOS (`arm64` / `x86_64`), and Linux (`x86_64`) are on [Releases](https://github.com/uchkunr/min/releases).
 
-Requires Rust. Prebuilt binaries for Windows, macOS (`arm64` / `x86_64`), and Linux (`x86_64`) are published on [Releases](https://github.com/uchkunr/min/releases).
+Windows 11 already includes WebView2 Runtime, so run `min-<version>-windows-x86_64.exe` directly. On macOS and Linux, extract the archive and run `./min-browser` (Linux needs WebKitGTK 4.1 runtime libraries).
 
-On Windows 11, WebView2 Runtime is preinstalled. On Linux, install `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, and `libsoup-3.0-dev`.
+To build from source (on Linux, install `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, and `libsoup-3.0-dev` first):
 
-```powershell
+```sh
 cargo build --release
+
+# Windows
 .\target\release\min-browser.exe
+
+# macOS / Linux
+./target/release/min-browser
 ```
 
 ## Local data
 
-Session cookies, site storage, and recent searches are stored under:
+Cookies, site storage, and recent searches live in the OS local data directory:
+
+- Windows: `%LOCALAPPDATA%\min-browser\`
+- macOS: `~/Library/Application Support/min-browser/`
+- Linux: `~/.local/share/min-browser/`
+
+Inside that folder:
 
 ```text
-%LOCALAPPDATA%\min-browser\
-  profile\       # Shared WebView2 user data (cookies, auth sessions)
-  recent.json    # Recent URLs and searches
+profile/       # shared WebView user data (cookies, auth sessions)
+recent.json    # recent URLs and searches
 ```
 
-## Project layout
+## Layout
 
 ```text
 src/
-  main.rs         # Window, tab manager, pre-warmed spare tab, event loop
-  keybindings.rs  # Editable shortcut table
+  main.rs         # window, tab manager, spare tab pool, event loop
+  keybindings.rs  # shortcut table
   navigation.rs   # URL detection and Google Search fallback
-  history.rs      # Persistent recent items
-  suggest.rs      # Native WinHTTP Google autocomplete client
-  platform.rs     # DWM border sync, WebView2 settings, keyboard hook
-  ui.rs           # Home screen, command palette, drag & theme-color script
+  history.rs      # persistent recent items
+  suggest.rs      # Google autocomplete (WinHTTP / curl)
+  platform.rs     # Windows DWM border sync, WebView2 settings, keyboard hook
+  ui.rs           # home screen, command palette, drag, theme-color, key bridge
 assets/
-  Outfit.woff2    # Variable Outfit font
-  outfit.b64      # Base64-encoded font embedded at compile time
-  screenshot.png  # README screenshot
+  Outfit.woff2    # variable Outfit font
+  outfit.b64      # base64 font embedded at compile time
+  demo.gif        # demo recording
 ```
 
 ## License
