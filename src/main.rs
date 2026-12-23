@@ -193,7 +193,6 @@ impl BrowserState {
         let ipc_proxy = self.proxy.clone();
 
         let mut builder = WebViewBuilder::new_with_web_context(&mut self.web_context)
-            .with_additional_browser_args(platform::GPU_BROWSER_ARGS)
             .with_devtools(false)
             .with_visible(visible)
             .with_focused(focused)
@@ -254,14 +253,28 @@ impl BrowserState {
                                 });
                             }
                         }
+                        #[cfg(not(windows))]
+                        Some("key_action") => {
+                            if let Some(action) = parse_key_action(&msg) {
+                                let _ = ipc_proxy.send_event(AppEvent::Action(action));
+                            }
+                        }
                         _ => {}
                     }
                 }
             });
 
         #[cfg(windows)]
-        if let Some(env) = self.shared_env.clone() {
-            builder = builder.with_environment(env);
+        {
+            builder = builder.with_additional_browser_args(platform::GPU_BROWSER_ARGS);
+            if let Some(env) = self.shared_env.clone() {
+                builder = builder.with_environment(env);
+            }
+        }
+
+        #[cfg(not(windows))]
+        {
+            builder = builder.with_initialization_script(ui::KEYBINDING_FALLBACK_SCRIPT);
         }
 
         let webview = builder.build_as_child(&self.window)?;
@@ -615,8 +628,7 @@ fn build_overlay(
     proxy: EventLoopProxy<AppEvent>,
 ) -> wry::Result<WebView> {
     let ipc_proxy = proxy.clone();
-    let webview = WebViewBuilder::new_with_web_context(web_context)
-        .with_additional_browser_args(platform::GPU_BROWSER_ARGS)
+    let mut builder = WebViewBuilder::new_with_web_context(web_context)
         .with_devtools(false)
         .with_transparent(true)
         .with_background_color((0, 0, 0, 0))
@@ -650,14 +662,40 @@ fn build_overlay(
                     Some("close_command") => {
                         let _ = ipc_proxy.send_event(AppEvent::CloseCommandBar);
                     }
+                    #[cfg(not(windows))]
+                    Some("key_action") => {
+                        if let Some(action) = parse_key_action(&msg) {
+                            let _ = ipc_proxy.send_event(AppEvent::Action(action));
+                        }
+                    }
                     _ => {}
                 }
             }
-        })
-        .build_as_child(window)?;
+        });
+
+    #[cfg(windows)]
+    {
+        builder = builder.with_additional_browser_args(platform::GPU_BROWSER_ARGS);
+    }
+
+    #[cfg(not(windows))]
+    {
+        builder = builder.with_initialization_script(ui::KEYBINDING_FALLBACK_SCRIPT);
+    }
+
+    let webview = builder.build_as_child(window)?;
 
     platform::configure_webview(&webview, proxy, true);
     Ok(webview)
+}
+
+#[cfg(not(windows))]
+fn parse_key_action(msg: &Value) -> Option<KeyAction> {
+    let ctrl = msg.get("ctrl").and_then(Value::as_bool).unwrap_or(false);
+    let shift = msg.get("shift").and_then(Value::as_bool).unwrap_or(false);
+    let alt = msg.get("alt").and_then(Value::as_bool).unwrap_or(false);
+    let vk = msg.get("vk").and_then(Value::as_u64)? as u32;
+    keybindings::resolve(keybindings::Modifiers { ctrl, shift, alt }, vk)
 }
 
 fn app_data_directory() -> PathBuf {

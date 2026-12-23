@@ -126,6 +126,55 @@ pub const TOP_DRAG_SCRIPT: &str = r#"(function () {
 })();
 "#;
 
+/// Capture-phase keybinding bridge for macOS/Linux (uses Cmd on macOS or Ctrl elsewhere).
+/// Sends virtual key codes matching `keybindings::vk` so Rust stays the single source of truth.
+#[cfg(not(windows))]
+pub const KEYBINDING_FALLBACK_SCRIPT: &str = r#"(function () {
+  if (window.__minKeysInstalled) return;
+  window.__minKeysInstalled = true;
+
+  const isMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || '');
+
+  function mapVk(e) {
+    if (e.key === 'Tab') return 0x09;
+    if (e.key === 'Escape') return 0x1B;
+    if (e.key === 'ArrowLeft') return 0x25;
+    if (e.key === 'ArrowRight') return 0x27;
+    if (e.key === 'F5') return 0x74;
+    if (e.key === 'F11') return 0x7A;
+    if (e.code && e.code.startsWith('Digit')) {
+      const d = Number(e.code.slice(5));
+      if (d >= 1 && d <= 9) return 0x30 + d;
+    }
+    if (e.code && e.code.startsWith('Key') && e.code.length === 4) {
+      return e.code.charCodeAt(3);
+    }
+    const ch = (e.key || '').toUpperCase();
+    if (ch.length === 1 && ch >= 'A' && ch <= 'Z') return ch.charCodeAt(0);
+    return 0;
+  }
+
+  window.addEventListener('keydown', (e) => {
+    if (!window.ipc) return;
+    const ctrl = isMac ? (e.metaKey || e.ctrlKey) : e.ctrlKey;
+    const shift = e.shiftKey;
+    const alt = e.altKey;
+    const vk = mapVk(e);
+    if (!vk) return;
+
+    const isHandled =
+      (ctrl && !alt && [0x09, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x4B, 0x4C, 0x4E, 0x52, 0x54, 0x57].includes(vk)) ||
+      (!ctrl && !shift && alt && (vk === 0x25 || vk === 0x27)) ||
+      (!ctrl && !shift && !alt && (vk === 0x74 || vk === 0x7A || vk === 0x1B));
+
+    if (!isHandled) return;
+    e.preventDefault();
+    e.stopPropagation();
+    window.ipc.postMessage(JSON.stringify({ type: 'key_action', ctrl, shift, alt, vk }));
+  }, true);
+})();
+"#;
+
 /// Smooth GPU-composited blur applied to the active tab while the Ctrl+L palette is open.
 pub const PAGE_BLUR_ON_JS: &str = r#"(function () {
   const id = '__min_blur_style';

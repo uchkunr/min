@@ -112,8 +112,19 @@ fn fetch_google_suggestions(query: &str) -> Vec<String> {
 }
 
 #[cfg(not(windows))]
-fn fetch_google_suggestions(_query: &str) -> Vec<String> {
-    Vec::new()
+fn fetch_google_suggestions(query: &str) -> Vec<String> {
+    let encoded: String = url::form_urlencoded::byte_serialize(query.as_bytes()).collect();
+    let url = format!("https://suggestqueries.google.com/complete/search?client=firefox&q={encoded}");
+    let Ok(output) = std::process::Command::new("curl")
+        .args(["--silent", "--fail", "--max-time", "2", &url])
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+    parse_google_suggestions(&output.stdout)
 }
 
 fn parse_google_suggestions(bytes: &[u8]) -> Vec<String> {

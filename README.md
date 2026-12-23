@@ -46,7 +46,9 @@ Shortcuts are intercepted via WebView2's `AcceleratorKeyPressed` hook, so they w
 
 ## Build
 
-Requires Rust and the Microsoft Edge WebView2 Runtime (preinstalled on Windows 11).
+Requires Rust. Prebuilt binaries for Windows, macOS (`arm64` / `x86_64`), and Linux (`x86_64`) are published on [Releases](https://github.com/uchkunr/min/releases).
+
+On Windows 11, WebView2 Runtime is preinstalled. On Linux, install `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, and `libsoup-3.0-dev`.
 
 ```powershell
 cargo build --release

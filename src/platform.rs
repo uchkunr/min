@@ -1,4 +1,6 @@
-use crate::keybindings::{self, KeyAction, Modifiers};
+#[cfg(windows)]
+use crate::keybindings::{self, Modifiers};
+use crate::keybindings::KeyAction;
 use tao::event_loop::EventLoopProxy;
 use tao::window::Window;
 use wry::WebView;
@@ -249,5 +251,6 @@ pub fn extract_environment(webview: &WebView) -> Option<ICoreWebView2Environment
 }
 
 /// GPU-accelerated Chromium flags for WebView2 on Windows (DirectComposition / D3D11).
+#[cfg(windows)]
 pub const GPU_BROWSER_ARGS: &str =
     "--ignore-gpu-blocklist --enable-gpu-rasterization --enable-zero-copy --enable-accelerated-2d-canvas";
