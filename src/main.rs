@@ -5,16 +5,17 @@ mod history;
 mod keybindings;
 mod navigation;
 mod platform;
+mod progress;
 mod suggest;
 mod ui;
 
 use std::path::PathBuf;
 
 use adblock::AdBlocker;
-
 use history::HistoryStore;
 use keybindings::KeyAction;
 use platform::AppEvent;
+use progress::ProgressBar;
 use serde_json::{json, Value};
 use tao::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use tao::event::{Event, WindowEvent};
@@ -37,6 +38,7 @@ struct Tab {
     current_url: String,
     is_start_page: bool,
     is_error_page: bool,
+    is_loading: bool,
     is_blurred: bool,
     theme_color: (u8, u8, u8),
 }
@@ -49,6 +51,7 @@ struct BrowserState {
     #[cfg(windows)]
     shared_env: Option<platform::ICoreWebView2Environment>,
     history: HistoryStore,
+    progress: ProgressBar,
     overlay: WebView,
     overlay_hwnd: isize,
     overlay_open: bool,
@@ -68,6 +71,7 @@ impl BrowserState {
 
         let history = HistoryStore::load(data_dir.join("recent.json"));
         let adblocker = AdBlocker::new(data_dir.join("adblock.txt"));
+        let progress = ProgressBar::new(&window);
         let mut web_context = WebContext::new(Some(profile_dir));
 
         let before = platform::snapshot_direct_child_hwnds(&window);
@@ -92,6 +96,7 @@ impl BrowserState {
             #[cfg(windows)]
             shared_env,
             history,
+            progress,
             overlay,
             overlay_hwnd,
             overlay_open: false,
@@ -125,6 +130,7 @@ impl BrowserState {
             let _ = spare.webview.set_bounds(bounds);
         }
         let _ = self.overlay.set_bounds(bounds);
+        self.progress.sync_resize(&self.window);
     }
 
     fn palette_payload(&self) -> Value {
@@ -299,6 +305,7 @@ impl BrowserState {
             current_url: String::new(),
             is_start_page: true,
             is_error_page: false,
+            is_loading: false,
             is_blurred: false,
             theme_color: START_PAGE_COLOR,
         })
@@ -381,6 +388,7 @@ impl BrowserState {
         let _ = self.tabs[self.active_idx].webview.set_visible(true);
         let _ = self.tabs[prev].webview.set_visible(false);
         self.sync_active_border();
+        self.sync_active_progress();
         self.push_start_page_data();
         self.focus_active();
     }
@@ -416,6 +424,7 @@ impl BrowserState {
 
         let _ = self.tabs[self.active_idx].webview.set_visible(true);
         self.sync_active_border();
+        self.sync_active_progress();
         self.push_start_page_data();
         self.focus_active();
     }
@@ -434,9 +443,13 @@ impl BrowserState {
         if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
             tab.is_start_page = false;
             tab.is_error_page = false;
+            tab.is_loading = true;
             tab.is_blurred = false;
             tab.current_url = url.clone();
             let _ = tab.webview.load_url(&url);
+        }
+        if self.tabs.get(self.active_idx).map(|t| t.id) == Some(tab_id) {
+            self.progress.start(&self.window, &self.proxy);
         }
         self.push_start_page_data();
     }
@@ -470,6 +483,7 @@ impl BrowserState {
         let payload = self.palette_payload().to_string();
 
         self.overlay_gen += 1;
+        self.progress.hide();
         self.set_active_blur(true);
         platform::set_window_border_color(&self.window, (11, 11, 13));
         let _ = self.overlay.set_bounds(self.content_bounds());
@@ -504,6 +518,7 @@ impl BrowserState {
             .evaluate_script("window.__minCloseCommand && window.__minCloseCommand();");
         self.set_active_blur(false);
         self.sync_active_border();
+        self.sync_active_progress();
         self.focus_active();
 
         let proxy = self.proxy.clone();
@@ -580,6 +595,46 @@ impl BrowserState {
         }
     }
 
+    fn on_navigation_started(&mut self, tab_id: u64) {
+        let Some(idx) = self.tabs.iter().position(|t| t.id == tab_id) else {
+            return;
+        };
+        if self.tabs[idx].is_start_page || self.tabs[idx].is_error_page {
+            return;
+        }
+        self.tabs[idx].is_loading = true;
+        if idx == self.active_idx && !self.overlay_open {
+            self.progress.start(&self.window, &self.proxy);
+        }
+    }
+
+    fn on_navigation_finished(&mut self, tab_id: u64) {
+        let Some(idx) = self.tabs.iter().position(|t| t.id == tab_id) else {
+            return;
+        };
+        self.tabs[idx].is_loading = false;
+        if idx == self.active_idx {
+            self.progress.finish(&self.window, &self.proxy);
+        }
+    }
+
+    fn sync_active_progress(&mut self) {
+        if self.overlay_open {
+            self.progress.hide();
+            return;
+        }
+        let is_loading = self
+            .tabs
+            .get(self.active_idx)
+            .map(|t| t.is_loading)
+            .unwrap_or(false);
+        if is_loading {
+            self.progress.start(&self.window, &self.proxy);
+        } else {
+            self.progress.hide();
+        }
+    }
+
     fn on_navigation_failed(&mut self, tab_id: u64, url: String, reason: String) {
         let Some(idx) = self.tabs.iter().position(|t| t.id == tab_id) else {
             return;
@@ -592,6 +647,7 @@ impl BrowserState {
         let tab = &mut self.tabs[idx];
         tab.is_start_page = false;
         tab.is_error_page = true;
+        tab.is_loading = false;
         tab.is_blurred = false;
         tab.theme_color = START_PAGE_COLOR;
         if !target_url.is_empty() {
@@ -600,8 +656,11 @@ impl BrowserState {
         let html = ui::error_page_html(&target_url, &reason);
         let _ = tab.webview.set_background_color((11, 11, 13, 255));
         let _ = tab.webview.load_html(&html);
-        if idx == self.active_idx && !self.overlay_open {
-            platform::set_window_border_color(&self.window, START_PAGE_COLOR);
+        if idx == self.active_idx {
+            self.progress.finish(&self.window, &self.proxy);
+            if !self.overlay_open {
+                platform::set_window_border_color(&self.window, START_PAGE_COLOR);
+            }
         }
     }
 
@@ -639,10 +698,14 @@ impl BrowserState {
                 if let Some(tab) = self.tabs.get_mut(self.active_idx) {
                     if tab.is_error_page && !tab.current_url.is_empty() {
                         tab.is_error_page = false;
+                        tab.is_loading = true;
                         let url = tab.current_url.clone();
                         let _ = tab.webview.load_url(&url);
+                        self.progress.start(&self.window, &self.proxy);
                     } else if !tab.is_start_page {
+                        tab.is_loading = true;
                         let _ = tab.webview.reload();
+                        self.progress.start(&self.window, &self.proxy);
                     }
                 }
             }
@@ -783,6 +846,22 @@ fn main() -> wry::Result<()> {
                 state.sync_bounds(Some(new_size));
             }
             Event::WindowEvent {
+                event: WindowEvent::Moved(_),
+                ..
+            } => {
+                state.progress.sync_resize(&state.window);
+            }
+            Event::WindowEvent {
+                event: WindowEvent::Focused(focused),
+                ..
+            } => {
+                if !focused {
+                    state.progress.hide();
+                } else {
+                    state.sync_active_progress();
+                }
+            }
+            Event::WindowEvent {
                 event: WindowEvent::ScaleFactorChanged { new_inner_size, .. },
                 ..
             } => {
@@ -815,6 +894,15 @@ fn main() -> wry::Result<()> {
                     state
                         .window
                         .set_maximized(!state.window.is_maximized());
+                }
+                AppEvent::ProgressTick => {
+                    let _ = state.progress.tick(&state.window);
+                }
+                AppEvent::NavigationStarted { tab_id } => {
+                    state.on_navigation_started(tab_id);
+                }
+                AppEvent::NavigationFinished { tab_id } => {
+                    state.on_navigation_finished(tab_id);
                 }
                 AppEvent::UrlChanged { tab_id, url } => state.on_url_changed(tab_id, url),
                 AppEvent::NavigationFailed {

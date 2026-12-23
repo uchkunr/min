@@ -25,6 +25,9 @@ pub enum AppEvent {
     },
     DragWindow,
     ToggleMaximize,
+    ProgressTick,
+    NavigationStarted { tab_id: u64 },
+    NavigationFinished { tab_id: u64 },
     UrlChanged { tab_id: u64, url: String },
     NavigationFailed {
         tab_id: u64,
@@ -188,7 +191,7 @@ pub fn configure_webview(
     };
     use webview2_com::{
         take_pwstr, AcceleratorKeyPressedEventHandler, NavigationCompletedEventHandler,
-        WebResourceRequestedEventHandler,
+        NavigationStartingEventHandler, WebResourceRequestedEventHandler,
     };
     use windows::core::{BOOL, HSTRING, Interface, PWSTR};
     use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -212,10 +215,20 @@ pub fn configure_webview(
             }
 
             if let Some(tid) = tab_id {
+                let start_proxy = proxy.clone();
+                let mut start_token: i64 = 0;
+                let start_handler =
+                    NavigationStartingEventHandler::create(Box::new(move |_sender, _args| {
+                        let _ = start_proxy.send_event(AppEvent::NavigationStarted { tab_id: tid });
+                        Ok(())
+                    }));
+                let _ = core.add_NavigationStarting(&start_handler, &mut start_token);
+
                 let nav_proxy = proxy.clone();
                 let mut nav_token: i64 = 0;
                 let nav_handler =
                     NavigationCompletedEventHandler::create(Box::new(move |sender, args| {
+                        let _ = nav_proxy.send_event(AppEvent::NavigationFinished { tab_id: tid });
                         let Some(args) = args else {
                             return Ok(());
                         };
