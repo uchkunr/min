@@ -827,6 +827,8 @@ impl BrowserState {
             KeyAction::Escape => {
                 if self.overlay_open {
                     self.close_command_bar();
+                } else if let Some(tab) = self.tabs.get(self.active_idx).filter(|t| t.is_start_page) {
+                    let _ = tab.webview.evaluate_script("window.__minDismissResults?.();");
                 }
             }
         }
@@ -954,7 +956,23 @@ fn main() -> wry::Result<()> {
         .with_decorations(false)
         .with_resizable(true)
         .with_inner_size(LogicalSize::new(DEFAULT_WIDTH, DEFAULT_HEIGHT))
-        .with_min_inner_size(LogicalSize::new(MIN_WIDTH, MIN_HEIGHT))
+        .with_min_inner_size(LogicalSize::new(MIN_WIDTH, MIN_HEIGHT));
+
+    #[cfg(windows)]
+    let window = {
+        use tao::platform::windows::{IconExtWindows, WindowBuilderExtWindows};
+        use tao::window::Icon;
+        window
+            .with_window_icon(Icon::from_resource(1, Some(PhysicalSize::new(16, 16))).ok())
+            .with_taskbar_icon(Icon::from_resource(1, Some(PhysicalSize::new(48, 48))).ok())
+    };
+    #[cfg(not(windows))]
+    let window = {
+        let rgba = include_bytes!(concat!(env!("OUT_DIR"), "/logo.rgba"));
+        window.with_window_icon(tao::window::Icon::from_rgba(rgba.to_vec(), 128, 128).ok())
+    };
+
+    let window = window
         .build(&event_loop)
         .expect("failed to create window");
 
